@@ -1,46 +1,28 @@
 # dualsense_mac — DualSense support for Godot 4 (macOS GDExtension)
 
 A self-contained Godot 4 GDExtension that exposes the Sony DualSense (and
-DualSense Edge) controller to any Godot project on **macOS**:
+DualSense Edge) controller to any Godot project on **macOS**: adaptive
+triggers via Apple's GameController framework, CoreHaptics vibration
+motors, motion sensors, touchpad decoding, light bar, battery, and built-in
+speaker routing — over USB and Bluetooth transparently.
 
-- **Adaptive triggers** (resistance / weapon / trigger-vibration modes)
-  through Apple's GameController framework (`GCDualSenseGamepad` /
-  `GCDualSenseAdaptiveTrigger`).
-- **Haptic vibration motors** (per-handle `CHHapticEngine` via CoreHaptics,
-  continuous rumble + one-shot transients, per-handle sharpness).
-- **Motion sensors** — gyroscope, accelerometer, attitude quaternion.
-- **Touchpad** — two-finger touch + click, decoded from raw BT/USB input
-  reports (GameController has no touchpad property).
-- **Mute button** — raw HID consumer usage `0x00CD`.
-- **Light bar** RGB control.
-- **Battery** level + charge state (`GCDeviceBattery`).
-- **Built-in speaker** routing over the USB-C audio class (+ HID volume).
-- **USB + Bluetooth** handled transparently; auto-(re)attaches on
-  connect/disconnect, transport switches, and sleep/wake.
+## Feature status
 
-The extension never fights Godot's own input system: GameController owns
-the pad, and the private IOHID managers used for touch/mute are
-input-only and never claim the device.
-
-## Repository layout
-
-```
-dualsense_mac/
-├── README.md                 ← you are here
-├── API.md                    ← full GDScript API reference
-├── addons/dualsense_triggers/
-│   ├── dualsense_triggers.gdextension   ← library-path contract
-│   ├── SConstruct            ← build script (run from this folder)
-│   ├── bin/                  ← prebuilt dylibs (debug + release, arm64)
-│   └── src/
-│       ├── dualsense_triggers.h    ← public C++ header
-│       ├── dualsense_triggers.mm   ← ObjC++ implementation
-│       ├── register_types.cpp/.h   ← GDExtension entry point
-└── godot-cpp/                ← vendored dependency, NOT included (see below)
-```
-
-Everything the extension needs at *runtime* is in `addons/dualsense_triggers/`
-— the prebuilt dylibs in `bin/` are ready to use as-is.
+| Feature | Status | Notes |
+|---|---|---|
+| Adaptive triggers (resistance / weapon / vibration) | ✅ Works | Via `GCDualSenseAdaptiveTrigger`; latched until reset; requires app frontmost |
+| Vibration motors (continuous rumble + one-shot transients) | ✅ Works | Per-handle `CHHapticEngine`; sharpness control; survives transport switches |
+| Motion sensors (gyro, accelerometer, attitude quaternion) | ✅ Works | Polled via `update_motion()`; ~30 Hz polling recommended |
+| Touchpad (two-finger touch + click) | ✅ Works | Decoded from raw 77-byte BT/USB input reports via private IOHID tap (input-only, never claims the device) |
+| Light bar RGB | ✅ Works | `set_lightbar(r, g, b)` / `reset_lightbar()` |
+| Battery level + charge state | ✅ Works | Via `GCDeviceBattery` |
+| USB + Bluetooth auto-(re)attach | ✅ Works | Handles connect/disconnect, transport switches, sleep/wake |
+| Mic mute button *detection* (reading the HID state) | ✅ Works | Raw HID consumer usage `0x00CD`; `get_mic_button()` reports the state |
+| Mic mute button *toggling* the hardware mute | ❌ **Does not work** | The extension cannot control the pad's hardware mute LED/mute state |
+| Speaker audio (USB-C audio class) | ⚠️ **Limited** | Works **only as an exclusive audio source** — the pad becomes the *system default output device* (macOS has no per-process routing). It does **not** work as a normal per-app audio destination |
+| Web export | ❌ Not supported | GDExtension dylibs cannot run in the browser |
+| Windows / Linux | ❌ Not supported | GameController / CoreHaptics are Apple-only |
+| Intel Macs (x86_64) | ⚠️ Rebuild needed | Prebuilt dylibs are arm64; Intel users must build from source (below) |
 
 ## Requirements
 
@@ -51,8 +33,27 @@ Everything the extension needs at *runtime* is in `addons/dualsense_triggers/`
 | Architecture    | Apple Silicon (arm64) — Intel builds need a rebuild (below)    |
 | To rebuild      | Python 3, SCons (`pip3 install scons`), Xcode Command Line Tools |
 
-> **Not supported:** Web export (GDExtension dylibs cannot run in the
-> browser), Windows/Linux (GameController/CoreHaptics are Apple-only).
+## Repository layout
+
+```
+dualsense_mac/
+├── README.md                 ← you are here
+├── API.md                    ← full GDScript API reference
+├── CHANGELOG.md
+├── SETUP.md
+├── addons/dualsense_triggers/
+│   ├── dualsense_triggers.gdextension   ← library-path contract
+│   ├── SConstruct            ← build script (run from this folder)
+│   ├── bin/                  ← prebuilt dylibs (debug + release, arm64)
+│   └── src/
+│       ├── dualsense_triggers.h    ← public C++ header
+│       ├── dualsense_triggers.mm   ← ObjC++ implementation
+│       └── register_types.cpp/.h   ← GDExtension entry point
+└── (godot-cpp/ placed inside the addon folder when building — NOT included)
+```
+
+Everything the extension needs at *runtime* is in `addons/dualsense_triggers/`
+— the prebuilt dylibs in `bin/` are ready to use as-is.
 
 ## Installing into a Godot project
 
@@ -68,7 +69,7 @@ Everything the extension needs at *runtime* is in `addons/dualsense_triggers/`
    there that *dualsense_triggers* shows as **Active**.
 
    > If you copy the folder while the editor is already open, focus the
-   > editor window once (it rescan-triggered the filesystem) or restart it.
+   > editor window once (it rescan-triggers the filesystem) or restart it.
    > Command-line/CI note: GDExtensions are only registered by the editor's
    > filesystem scan — a fresh project must be opened in the editor (even
    > headless: `godot --headless --path . --editor --quit`) before running.
@@ -145,6 +146,9 @@ your scripts create. Nothing is written outside your project except:
   against the `CHHapticEngine checkEngineRunning` ObjC-exception crash).
 - **Mute button & touchpad** use private IOHID input taps; they read but
   never claim the device, so Godot's standard gamepad input keeps working.
+  Note: the mute *state* can be read, but the hardware mute button itself
+  cannot be toggled by the extension.
 - **Speaker** routing changes the *system default output device* while
-  enabled (macOS has no per-process routing); remember to
+  enabled (macOS has no per-process routing) — the pad acts as an exclusive
+  audio source, not a normal per-app output. Remember to
   `speaker_disable()` when done.
